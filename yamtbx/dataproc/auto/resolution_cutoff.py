@@ -230,6 +230,44 @@ class estimate_resolution_based_on_cc_half(object):
 
 
 
+def isig_cut_estimate(i_obs, cc_half_min, d_min_floor, isig_min=0.5, min_shells=4, n_bins_isig=20, n_bins_cc=10):
+    # Resolution estimate that ignores the shells without signal.
+    # 1. cut the high resolution shells where mean I/sigma is below isig_min (at least min_shells low resolution shells are kept)
+    # 2. divide the rest into n_bins_cc shells and fit CC1/2
+    # The value is not finer than d_min_floor and the cut position.
+    # Returns (d_min or None, cut position or None)
+    i_obs.setup_binner(n_bins=n_bins_isig)
+    b = i_obs.binner()
+    shells = []
+    for i in b.range_used():
+        x = i_obs.select(b.selection(i))
+        dr = b.bin_d_range(i)
+        shells.append((dr[1], float("nan") if x.size() == 0 else float((x.data()/x.sigmas()).as_numpy_array().mean())))
+    d_cut = None
+    for k, (d, m) in enumerate(shells):
+        if m == m and m < isig_min:
+            d_cut = shells[max(k, min_shells)-1][0]
+            break
+    sub = i_obs.resolution_filter(d_min=d_cut) if d_cut else i_obs
+
+    sub.setup_binner(n_bins=n_bins_cc)
+    b = sub.binner()
+    s_list, cc_list = [], []
+    for i in b.range_used():
+        try:
+            st = merging_statistics.merging_stats(sub.select(b.selection(i)), anomalous=False)
+        except RuntimeError:
+            continue
+        s_list.append(1./st.d_min**2)
+        cc_list.append(st.cc_one_half)
+    if len(s_list) < 3: return None, d_cut
+    from libtbx.utils import null_out
+    d_min, _ = initial_estimate_from_shells(s_list, cc_list, cc_half_min, null_out(), fit_fallback="shells")
+    if d_min is None or not numpy.isfinite(d_min): return None, d_cut
+    return max(d_min, d_min_floor, d_cut or 0), d_cut
+# isig_cut_estimate()
+
+
 class estimate_crude_resolution_cutoffs (slots_getstate_setstate) :
   # Original code from iotbx/merging_statistics.py
   """

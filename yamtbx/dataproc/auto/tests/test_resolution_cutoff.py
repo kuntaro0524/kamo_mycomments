@@ -74,12 +74,15 @@ def test_too_few_shells():
     d_min, _ = estimate([0.01, 0.02], [0.1, 0.1], 0.5)
     assert numpy.isnan(d_min)
 
-def test_phil_option_default_is_none():
+def test_phil_option_defaults():
     import iotbx.phil
     from yamtbx.dataproc.auto.command_line import auto_multi_merge
     params = iotbx.phil.parse(auto_multi_merge.gui_phil_str).extract()
     assert params.rescut.fit_fallback == "none"
-    assert params.rescut.skip_no_signal is False
+    assert params.rescut.skip_no_signal is True
+    assert params.rescut.isig_cut is True
+    params = iotbx.phil.parse(auto_multi_merge.gui_phil_str).fetch(iotbx.phil.parse("rescut.skip_no_signal=false\nrescut.isig_cut=false")).extract()
+    assert params.rescut.skip_no_signal is False and params.rescut.isig_cut is False
     params = iotbx.phil.parse(auto_multi_merge.gui_phil_str).fetch(iotbx.phil.parse("rescut.fit_fallback=shells")).extract()
     assert params.rescut.fit_fallback == "shells"
 
@@ -129,3 +132,35 @@ cluster_0000   0.40   3   2.0  21.5      5.1     98.5
 """
     best = choose_best_result(write_summary(tmp_path, text), io.StringIO(), min_cchalf_in=35.)
     assert best.endswith("cluster_0000/run_03/xscale.hkl")
+
+
+def test_choose_best_result_isig_cut_picks_the_best_estimate(tmp_path, monkeypatch):
+    from yamtbx.dataproc.auto.command_line import auto_multi_merge as amm
+    class FakeXds(object):
+        def __init__(self, f, i_only=True): self.f = f
+        def i_obs(self):
+            class A(object):
+                def __init__(s, f): s.f = f
+                def sigmas(s):
+                    class S(object):
+                        def __gt__(s2, v): return s2
+                    return S()
+                def select(s, sel): return s
+            return A(self.f)
+    est = {"cluster_0049": None, "cluster_0047": 3.45, "cluster_0046": 3.45, "cluster_0050": 3.6}
+    def fake_est(iobs, cc_half_min, d_min_floor):
+        for k, v in est.items():
+            if k in iobs.f: return v, 2.7
+    monkeypatch.setattr(amm, "XDS_ASCII", FakeXds)
+    monkeypatch.setattr(amm, "isig_cut_estimate", fake_est)
+    best = amm.choose_best_result(write_summary(tmp_path), io.StringIO(), isig_cut=(0.5, 1.6))
+    # a cluster without an estimate is not chosen; a tie goes to the cluster that has more datasets (here equal: the first)
+    assert best.endswith("xscale.hkl") and "cluster_0049" not in best and "cluster_0050" not in best
+
+def test_choose_best_result_isig_cut_falls_back_to_cchalf_without_estimates(tmp_path, monkeypatch):
+    from yamtbx.dataproc.auto.command_line import auto_multi_merge as amm
+    class FakeXds(object):
+        def __init__(self, f, i_only=True): raise RuntimeError("no file")
+    monkeypatch.setattr(amm, "XDS_ASCII", FakeXds)
+    best = amm.choose_best_result(write_summary(tmp_path), io.StringIO(), isig_cut=(0.5, 1.6))
+    assert best.endswith("cluster_0049/run_02/xscale.hkl")

@@ -23,7 +23,7 @@ from yamtbx.dataproc.auto.command_line.multi_check_cell_consistency import CellG
 from yamtbx.dataproc.auto.command_line import multi_merge
 from yamtbx.dataproc.auto.command_line.multi_prep_merging import PrepMerging
 from yamtbx.dataproc.auto.multi_merging import resolve_reindex
-from yamtbx.dataproc.auto.resolution_cutoff import estimate_resolution_based_on_cc_half
+from yamtbx.dataproc.auto.resolution_cutoff import estimate_resolution_based_on_cc_half, isig_cut_estimate
 import os
 import glob
 import pickle
@@ -86,9 +86,12 @@ rescut {
   .type = float
  cc_half_tol = 0.03
   .type = float
- skip_no_signal = false
+ skip_no_signal = true
   .type = bool
   .help = "When choosing the result used for deciding the resolution cutoff, skip results whose inner shell CC1/2 is below cc_one_half_min. Useful when d_min_start is much higher than the resolution of data, where overall CC1/2 is dominated by shells without signal."
+ isig_cut = true
+  .type = bool
+  .help = "When choosing the result used for deciding the resolution cutoff, estimate the resolution of each candidate after cutting the high resolution shells without signal (mean I/sigma < 0.5), and choose the one with the best estimate (more datasets when tied). If no estimate is available, the result with the best CC1/2 is chosen."
  fit_fallback = *none shells
   .type = choice(multi=False)
   .help = "What to do when the CC1/2 curve fitting is not usable. none: give up (the merging directory is renamed to _failed). shells: use the lowest resolution shells; the initial estimate is the last shell before CC1/2 falls below the threshold."
@@ -193,8 +196,10 @@ def read_sample_info(csvin, datadir=None):
     return ret
 # read_sample_info()
 
-def choose_best_result(summarydat, log_out, min_cchalf_in=None):
+def choose_best_result(summarydat, log_out, min_cchalf_in=None, isig_cut=None):
     # min_cchalf_in: results whose inner shell CC1/2 [%] is below this value are not chosen.
+    # isig_cut: (cc_half_min, d_min_floor). If given, the result with the best resolution estimate
+    #           after cutting the shells without signal is chosen.
     wdir = os.path.dirname(summarydat)
 
     lines = [x for x in open(summarydat) if not x.startswith("#")]
@@ -206,6 +211,7 @@ def choose_best_result(summarydat, log_out, min_cchalf_in=None):
     i_redun = header.index("Redun")
     i_cls = header.index("cluster")
     i_run = header.index("run")
+    i_ds = header.index("ds.used") if "ds.used" in header else None
 
     results = []
     cls_runs = {}
@@ -217,7 +223,8 @@ def choose_best_result(summarydat, log_out, min_cchalf_in=None):
         hklfile = os.path.join(wdir, sp[i_cls], "run_%.2d" % run, "xscale.hkl")
         results.append((hklfile, sp[i_cls], run, # 0,1,2
                         float(sp[i_cchalf]), float(sp[i_cchalf_ou]), float(sp[i_redun]), # 3,4,5
-                        float(sp[i_cchalf_in]) # 6
+                        float(sp[i_cchalf_in]), # 6
+                        int(sp[i_ds]) if i_ds is not None else 0 # 7
                         ))
         cls_runs.setdefault(sp[i_cls], []).append(run)
 
@@ -242,6 +249,29 @@ def choose_best_result(summarydat, log_out, min_cchalf_in=None):
             results = [x for x in all_results if has_signal(x)]
         if not results: return None
 
+    if isig_cut is not None:
+        cc_half_min, d_min_floor = isig_cut
+        log_out.write("Candidates and resolution estimates after cutting the shells without signal:\n")
+        estimated = []
+        for x in results:
+            try:
+                iobs = XDS_ASCII(x[0], i_only=True).i_obs()
+                iobs = iobs.select(iobs.sigmas() > 0)
+                d, d_cut = isig_cut_estimate(iobs, cc_half_min, d_min_floor)
+            except Exception as e:
+                d, d_cut = None, None
+                log_out.write("  %s: error %r\n" % (x[1], e))
+            log_out.write("  %s: datasets= %d est= %s cut= %s\n" % (x[1], x[7], "None" if d is None else "%.3f" % d,
+                                                                 "None" if d_cut is None else "%.3f" % d_cut))
+            if d is not None: estimated.append((d, -x[7], x))
+        if estimated:
+            estimated.sort(key=lambda t: t[:2])
+            best_result = estimated[0][2][0]
+            log_out.write("The best result chosen from %s is %s (resolution estimate=%.3f datasets=%d)" % (summarydat, best_result,
+                                                                                                     estimated[0][0], -estimated[0][1]))
+            return best_result
+        log_out.write("No resolution estimate was available; choosing by CC1/2.\n")
+
     results.sort(key=lambda x:(x[3], x[4]), reverse=True)
     best_result = results[0][0]
     #open(os.path.join(os.path.dirname(best_result), "THIS_MAY_BE_THE_BEST"), "w")
@@ -250,9 +280,10 @@ def choose_best_result(summarydat, log_out, min_cchalf_in=None):
     return best_result
 # choose_best_result()
 
-def decide_resolution(summarydat, params, log_out):
+def decide_resolution(summarydat, params, log_out, d_min_start=None):
     best = choose_best_result(summarydat, log_out,
-                              min_cchalf_in=params.cc_one_half_min*100. if params.skip_no_signal else None)
+                              min_cchalf_in=params.cc_one_half_min*100. if params.skip_no_signal else None,
+                              isig_cut=(params.cc_one_half_min, d_min_start or 0.) if params.isig_cut else None)
     if best is None:
         log_out.write("No data for deciding resolution cutoff.\n")
         return None
@@ -386,7 +417,8 @@ def auto_merge(workdir, topdirs, cell_method, ref_array, ref_sym, merge_params, 
     if rescut_params.auto:
         for cc_cut in (rescut_params.cc_one_half_min*.7, rescut_params.cc_one_half_min):
             rescut_params.cc_one_half_min = cc_cut
-            rescut = decide_resolution(os.path.join(merge_params.workdir, "cluster_summary.dat"), rescut_params, log_out)
+            rescut = decide_resolution(os.path.join(merge_params.workdir, "cluster_summary.dat"), rescut_params, log_out,
+                                       d_min_start=merge_params.d_min_start)
             if rescut:
                 tmp = os.path.join(workdir, "%s_%.2fA"%(merge_params.clustering, rescut))
                 if os.path.exists(tmp): break
