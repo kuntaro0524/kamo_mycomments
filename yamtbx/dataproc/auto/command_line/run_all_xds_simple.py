@@ -352,7 +352,8 @@ def xds_sequence(root, params):
             if first_bad:
                 print(" first frames look bad (too weak) exposure:", first_bad, file=decilog)
                 new_data_range = list(map(int, dict(get_xdsinp_keyword(xdsinp))["DATA_RANGE"].split()))
-                new_data_range[0] = first_bad[-1]+1
+                # first_bad holds running numbers counted from the first frame of BACKGROUND_RANGE (KAMO-009)
+                new_data_range[0] = initlp.first_good_frame(first_bad, new_data_range[0])
                 print(" changing DATA_RANGE= to", new_data_range, file=decilog)
                 modify_xdsinp(xdsinp, inp_params=[("JOB", "INIT"),
                                                   ("DATA_RANGE", "%d %d" % tuple(new_data_range))])
