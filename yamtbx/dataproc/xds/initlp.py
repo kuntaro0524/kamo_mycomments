@@ -1,5 +1,8 @@
 from __future__ import print_function
+import re
 import numpy
+
+re_background_range = re.compile(r"\bBACKGROUND_RANGE= *(-?[0-9]+) +(-?[0-9]+)")
 
 class InitLp(object):
     def __init__(self, initlp):
@@ -8,8 +11,12 @@ class InitLp(object):
 
     def parse(self):
         self.bkginit_table = []
+        self.background_range = None # (first, last) absolute frame numbers, as echoed in the header of INIT.LP
         flag = None
         for l in open(self.initlp):
+            if self.background_range is None:
+                r = re_background_range.search(l)
+                if r: self.background_range = (int(r.group(1)), int(r.group(2)))
             if l.startswith(" FRAME #    GAIN     MGAIN"):
                 flag = "gain"
             elif l.startswith(" FRAME #    SCALE     COUNTS     MBKG    MSCALE      MSPOT"):
@@ -63,6 +70,14 @@ class InitLp(object):
 
         return bad_first_frames
     # check_bad_first_frames()
+
+    def first_good_frame(self, bad_first_frames, default_first_frame):
+        # check_bad_first_frames() returns the "running number" of the frame table, which XDS counts
+        # from 1 at the first frame of BACKGROUND_RANGE (not the frame number in the data set).
+        # Return the absolute number of the first frame after the bad ones.
+        first = self.background_range[0] if self.background_range is not None else default_first_frame
+        return first + bad_first_frames[-1]
+    # first_good_frame()
 
 if __name__ == "__main__":
     import sys
