@@ -31,7 +31,7 @@ git@github.com:kuntaro0524/zoo-hub.git
 - `integration/upstream-20260911`と関連feature branchのcommit messageから、`Co-Authored-By: Claude ...`の署名行10件を除いた。コード・試験・文書のtreeは、対象8 branchすべてで書き換え前後が一致することを確認した。
 - 関連単体試験39件が成功した。既存の非推奨APIに関するwarning 61件は残る。
 - 書き換え後の`integration/upstream-20260911`を`eb00c89`としてpushし、forkの`main`を同じcommitへfast-forwardした。
-- 書き換え前の完全な履歴は、remote branch `backup/pre-history-rewrite-20261211`（`0beb21b`）へ保全した。ローカルにも全16 refを含む完全なGit bundleを作り、`git bundle verify`で正常と確認した。backup branchは、復旧不要と利用者が判断するまで削除しない。
+- 書き換え前の完全な履歴は、全16 refを含むGit bundle `~/Staff/kuntaro/kamo-history-backup-20261211.bundle`へ保全した。`git bundle verify`で正常と確認し、SHA-256は`7b7327aa11b2a87b5f39e27320efe70524ba9f489b9cc4936cc9977a30766a7d`。一時的に作った公開backup branchは、非公開bundleの検証後に削除した。
 - 共有runtime、試験版runtime、実験データ、処理結果は変更していない。
 
 主なSHAの対応:
