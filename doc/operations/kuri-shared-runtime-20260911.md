@@ -170,6 +170,41 @@ probeは `evidence/20260911-kuri-shared-launcher.sbatch`、ログは同名のnod
 未解決点は、KAMOが生成する合成HDF5をこのwrapperがCBFへ変換できない理由である。
 stderr抑止を外した隔離試験はまだ実施していない。
 
+## 2026-12-15: NikuDangoリリース候補runtime
+
+グループ向けの標準構成では、Kay氏の個別buildやfaketime wrapperを使わず、
+サイト標準module `xds/20260610`を使うことを利用者が決定した。個別buildは標準
+runtimeへ入れず、必要な場合の限定的な比較・検証用として分離する。
+
+KAMO `main` commit `cfef2bf780e1c08a40821912dd3bae546bec66eb`を固定した新しい独立
+runtimeを作成した。既存の`current`と`test`は変更していない。
+
+- 固定checkout: `/staff/Common/kuntaro/kamodev/checkouts/kamo-cfef2bf`
+- runtime: `/staff/Common/kuntaro/kamodev/runtimes/dials-3.23.0-kamo-cfef2bf`
+- launcher: `/staff/Common/kuntaro/kamodev/activate-kamo-cfef2bf.sh`
+- DIALS: `3.23.0-g7aff524e7-release`
+- XDS / XSCALE: `/opt/xtal/xds/XDS-gfortran_Linux_x86_64_20260610/{xds_par,xscale_par}`
+
+確認結果:
+
+- `kamo.auto_multi_merge`は上記runtime内のdispatcherを指し、yamtbxは固定checkoutの
+  `cfef2bf` をimportした。
+- NikuDangoが必要とする`rescut.fit_fallback=shells` / `rescut.skip_no_signal=true`を
+  `kamo.auto_multi_merge`が認識した。
+- 分解能、pointless、DATA_RANGE関連のKAMO testは26件成功した。
+- このruntimeとkunpyのNikuDangoの組合せで`kamo_process/test`は262件成功した。
+- 保存済みShirouzu Inventoryの2試料×2方式をSlurmでshadow実行し、4単位すべて
+  `COMPLETED` / exit `0:0`、`_final`あり、OOM再投入なし、Tracebackなしだった。
+- shadow試験の記録: `/staff/bl32xu/Staff/kuntaro/nikudango_release_trial_20261215/record/automerge_result.json`
+
+最終分解能は m210_3 blend 2.89 Å、cc 3.00 Å、713_2 blend 4.00 Å、cc 4.14 Åだった。
+2026-10-20の旧試験と数値が異なるが、現行NikuDangoはその後の決定によりKAMOへ渡す
+完全性・冗長度の下限を`None`に変更しており、KAMO-006も追加されている。完全な
+同条件比較ではないため、この差をXDS版の差とは扱わない。
+
+`current` symlinkの切り替えは未実施。切り替え前に数値差の科学的な採用判断と
+rollback先の確認を行う。
+
 ## Evidence
 
 - `evidence/20260911-kuri-shared-runtime.sbatch`
