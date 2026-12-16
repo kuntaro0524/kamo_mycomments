@@ -228,7 +228,7 @@ class XscaleCycles(object):
         self.dmin_est_at_cycles[cycle_number] = d_min_est
     # estimate_resolution()
 
-    def run_cycles(self, xds_ascii_files):
+    def run_cycles(self, xds_ascii_files, defer_mtz=False):
         self.all_data_root = os.path.dirname(os.path.commonprefix(xds_ascii_files))
         self.removed_files = []
         self.removed_reason = {}
@@ -244,7 +244,15 @@ class XscaleCycles(object):
                 try: self.estimate_resolution(run_i)
                 except: print(traceback.format_exc(), file=self.out) # Don't want to stop the program.
 
-        for wd in glob.glob(os.path.join(self.workdir_org, "run_*")):
+        if not defer_mtz:
+            XscaleCycles.convert_mtz(self.workdir_org, self.space_group, self.ref_mtz, self.out)
+        return self.removed_files, self.removed_reason
+    # run_cycles()
+
+    @staticmethod
+    def convert_mtz(workdir, space_group, ref_mtz, out):
+        """Convert saved runs, including when an earlier search stage becomes final."""
+        for wd in glob.glob(os.path.join(workdir, "run_*")):
             if os.path.exists(os.path.join(wd, "ccp4")): continue
             xscale_hkl = os.path.abspath(os.path.join(wd, "xscale.hkl"))
             sg = None # Use user-specified one. Otherwise follow pointless.
@@ -256,19 +264,19 @@ class XscaleCycles(object):
                                              logout=os.path.join(wd, "pointless.log"),
                                              choose_laue=laue_symm_str,
                                              xdsin_to_p1=True)
-                
+
                 if "symm" in result:
-                    print("Pointless suggestion (forcing %s symmetry):" % laue_symm_str, file=self.out)
-                    result["symm"].show_summary(self.out, " ")
+                    print("Pointless suggestion (forcing %s symmetry):" % laue_symm_str, file=out)
+                    result["symm"].show_summary(out, " ")
                     sg = str(result["symm"].space_group_info())
                 else:
-                    print("Pointless failed.", file=self.out)
+                    print("Pointless failed.", file=out)
             except:
                 # Don't want to stop the program.
-                print(traceback.format_exc(), file=self.out)
+                print(traceback.format_exc(), file=out)
 
-            if self.space_group is not None:
-                sg = str(self.space_group.info())
+            if space_group is not None:
+                sg = str(space_group.info())
 
             try:
                 xds2mtz.xds2mtz(xds_file=xscale_hkl,
@@ -276,14 +284,13 @@ class XscaleCycles(object):
                                 run_xtriage=True, run_ctruncate=True,
                                 with_multiplicity=True,
                                 space_group=sg,
-                                flag_source=self.ref_mtz)
+                                flag_source=ref_mtz)
             except Exception:
                 # Preserve usable cycles and expose this failure to the parent.
                 print("WARNING: xds2mtz failed in %s (see merge.log)" % wd, file=sys.stderr)
-                print(traceback.format_exc(), file=self.out)
+                print(traceback.format_exc(), file=out)
 
-        return self.removed_files, self.removed_reason
-    # run_cycles()
+    # convert_mtz()
 
     def check_remove_list(self, remove_idxes):
         new_list = []
