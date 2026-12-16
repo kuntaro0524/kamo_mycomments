@@ -80,7 +80,7 @@ filtering {
 rescut {
  final_mtz_only = false
   .type = bool
-  .help = "Generate xscale.mtz for every cluster and run of the final stage only."
+  .help = "With XSCALE, decide resolution before MTZ conversion. Convert the final stage first. Set true to skip intermediate MTZ files."
  auto = true
   .type = bool
  n_bins = 9
@@ -416,12 +416,17 @@ def auto_merge(workdir, topdirs, cell_method, ref_array, ref_sym, merge_params, 
     _merge_stages(workdir, merge_params, rescut_params, log_out)
 
 
+class FinalMtzError(RuntimeError):
+    """The selected stage could not produce its final MTZ output."""
+
+
 def _merge_stages(workdir, merge_params, rescut_params, log_out):
-    # A repeated cutoff makes the *current* stage final, even on the first pass.
-    # Keep its finalizer until the cutoff decision, without running XSCALE twice.
-    deferred = getattr(rescut_params, "final_mtz_only", False)
-    if deferred and merge_params.program != "xscale":
+    # Choose using XSCALE statistics alone, regardless of the MTZ output policy.
+    final_only = getattr(rescut_params, "final_mtz_only", False)
+    if final_only and merge_params.program != "xscale":
         raise ValueError("rescut.final_mtz_only requires merge.program=xscale")
+    deferred = merge_params.program == "xscale" and (rescut_params.auto or final_only)
+    intermediate = []
 
     def start_stage():
         if not deferred:
@@ -447,8 +452,12 @@ def _merge_stages(workdir, merge_params, rescut_params, log_out):
                 tmp = os.path.join(workdir, "%s_%.2fA"%(merge_params.clustering, rescut))
                 if os.path.exists(tmp): break
 
-                if deferred:
+                if final_only:
                     finish(False)
+                elif deferred:
+                    intermediate.append(finish)
+                    # Each retained callback needs its own workdir and flag source.
+                    merge_params = copy.deepcopy(merge_params)
                 merge_params.workdir = tmp
                 merge_params.d_min = rescut
                 finish = start_stage()
@@ -457,16 +466,26 @@ def _merge_stages(workdir, merge_params, rescut_params, log_out):
                 rescut_failed = True
                 break
 
-    if deferred:
-        finish(not rescut_failed)
-
-    if rescut_failed:
-        # Do not present a result without a decided resolution as the final one.
-        log_out.write("Resolution cutoff was not decided (CC1/2 >= %.4f). Renaming %s to _failed.\n" % (rescut_params.cc_one_half_min, merge_params.workdir))
-        os.rename(merge_params.workdir, merge_params.workdir+"_failed")
-    else:
-        os.rename(merge_params.workdir, merge_params.workdir+"_final")
-    log_out.flush()
+    try:
+        if rescut_failed:
+            # Keep diagnostic files in the default mode, never promote this stage.
+            if deferred:
+                finish(not final_only, required=False)
+            log_out.write("Resolution cutoff was not decided (CC1/2 >= %.4f). Renaming %s to _failed.\n" % (rescut_params.cc_one_half_min, merge_params.workdir))
+            os.rename(merge_params.workdir, merge_params.workdir+"_failed")
+        else:
+            if deferred:
+                try:
+                    finish(True)
+                except Exception as exc:
+                    raise FinalMtzError("MTZ conversion failed in %s: %s" %
+                                        (merge_params.workdir, exc)) from exc
+            os.rename(merge_params.workdir, merge_params.workdir+"_final")
+    finally:
+        # The final result is independent of any intermediate CAD failures.
+        for complete in intermediate:
+            complete(True, required=False)
+        log_out.flush()
 # auto_merge()
 
 def read_reference_data(filename, log_out):
@@ -573,6 +592,7 @@ def run(params):
         batchjobs = None
 
     jobs = []
+    conversion_errors = []
 
     for k in samples:
         params2 = copy.deepcopy(params)
@@ -621,6 +641,10 @@ auto_merge(**kwargs); \
                            cell_method=params2.cell_method, ref_array=ref_array, ref_sym=ref_sym,
                            merge_params=params2.merge, rescut_params=params2.rescut, filter_params=params2.filtering,
                            log_out_all=log_out)
+            except FinalMtzError as exc:
+                # In direct mode still process the other samples in the CSV.
+                log_out.write("Error occurred in %s\n%s\n" % (workdir, traceback.format_exc()))
+                conversion_errors.append(str(exc))
             except:
                 log_out.write("Error occurred in %s\n%s\n"%(workdir, traceback.format_exc()))
                 if getattr(params2.rescut, "final_mtz_only", False):
@@ -628,6 +652,8 @@ auto_merge(**kwargs); \
 
         log_out.flush()
 
+    if conversion_errors:
+        raise FinalMtzError("\n".join(conversion_errors))
     if batchjobs:
         batchjobs.wait_all(jobs)
         if params.batch.engine == "sh":

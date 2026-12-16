@@ -428,7 +428,7 @@ def _convert_batch_cluster():
     _convert_cluster(params, workdir, space_group)
 
 
-def _final_mtz(params, clusters, space_group, batchjobs):
+def _stage_mtz(params, clusters, space_group, batchjobs):
     """Use the same cluster slots as the merge. Never run XSCALE again."""
     parallel = "merging" in params.batch.par_run
     jobs = []
@@ -460,7 +460,12 @@ def _final_mtz(params, clusters, space_group, batchjobs):
                 print("WARNING: xds2mtz failed in %s (missing or empty MTZ)" % run,
                       file=sys.stderr)
             log = os.path.join(ccp4, "logfile.log")
-            stats["xtriage_log"] = xtriage.XtriageLogfile(log if os.path.isfile(log) else None)
+            try:
+                stats["xtriage_log"] = xtriage.XtriageLogfile(log if os.path.isfile(log) else None)
+            except (OSError, ValueError, IndexError) as exc:
+                # A truncated worker log must not invalidate other clusters' MTZs.
+                print("WARNING: cannot read xtriage log %s: %s" % (log, exc), file=sys.stderr)
+                stats["xtriage_log"] = xtriage.XtriageLogfile(None)
         if parallel and results:
             # Keep this stage's newly generated worker results consistent with its report.
             with open(os.path.join(wd, "result.pkl"), "wb") as f:
@@ -468,7 +473,7 @@ def _final_mtz(params, clusters, space_group, batchjobs):
     if not written:
         raise RuntimeError("No non-empty MTZ generated in %s" % params.workdir)
     if any(getattr(job, "returncode", None) not in (None, 0) for job in jobs):
-        raise RuntimeError("Final MTZ worker failed in %s" % params.workdir)
+        raise RuntimeError("MTZ worker failed in %s" % params.workdir)
 
 
 def run(params, defer_mtz=False):
@@ -490,7 +495,7 @@ def run(params, defer_mtz=False):
         os.makedirs(params.workdir)
     print("----------- engine ------" ,params.batch.engine)
     if params.batch.engine == "auto":
-        params.batch.engine = batchjob.AutoJobManager()
+        batchjobs = batchjob.AutoJobManager()
     elif params.batch.engine == "sge":
         batchjobs = batchjob.SGE(pe_name=params.batch.sge_pe_name)
     elif params.batch.engine == "slurm":
@@ -790,7 +795,7 @@ def run(params, defer_mtz=False):
     # write_ofs_summary()
 
     # During a search the selector needs the XSCALE summary immediately.
-    # The Wilson B column is populated from xtriage only on the selected stage.
+    # The Wilson B column is populated from xtriage after conversion.
     pending = []
     summary_start = ofs_summary.tell()
 
@@ -850,15 +855,25 @@ pickle.dump(ret, open("result.pkl","wb")); \
 
     ofs_summary.flush()
 
-    def finish(final):
+    def finish(convert, required=True):
         try:
-            if final:
-                _final_mtz(params, [(row[0], row[-1]) for row in pending], space_group, batchjobs)
-                # Refresh only this new stage's summary after xtriage.
-                ofs_summary.seek(summary_start)
-                ofs_summary.truncate()
+            if convert:
+                try:
+                    _stage_mtz(params, [(row[0], row[-1]) for row in pending], space_group, batchjobs)
+                except Exception:
+                    if required:
+                        raise
+                    warning = "WARNING: xds2mtz failed in %s (intermediate stage)" % params.workdir
+                    print(warning, file=sys.stderr)
+                    print(warning, file=out)
+                    print(traceback.format_exc(), file=out)
+                    # Preserve the XSCALE summary if conversion did not finish.
+                    convert = False
+                else:
+                    ofs_summary.seek(summary_start)
+                    ofs_summary.truncate()
             for row in pending:
-                record(*row, summary=final)
+                record(*row, summary=convert)
         finally:
             ofs_summary.close()
         try: html_report.write_html()
