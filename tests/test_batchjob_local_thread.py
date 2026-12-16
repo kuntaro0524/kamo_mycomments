@@ -57,6 +57,17 @@ def test_a_job_that_ends_between_two_checks_is_still_marked_finished(running_pol
     assert thread.p_list == []
 
 
+def test_nonzero_exit_is_recorded_without_blocking_wait():
+    thread = batchjob.LocalThread(num_jobs=1)
+    job = FakeJob()
+    process = FakeProcess(0)
+    process.poll = lambda: 7
+    thread.p_list = [(job, process)]
+    run_thread_for(thread, 0.3)
+    assert job.state == batchjob.STATE_FINISHED
+    assert job.returncode == 7
+
+
 def test_a_job_that_is_still_running_is_kept_and_not_marked_finished():
     thread = batchjob.LocalThread(num_jobs=1)
     job = FakeJob()

@@ -88,9 +88,12 @@ class LocalThread(threading.Thread):
             # dropped from the list without being marked finished (KAMO-005).
             still_running = []
             for j, p in self.p_list:
-                if p.poll() is None:
+                returncode = p.poll()
+                if returncode is None:
                     still_running.append((j, p))
                 else:
+                    # wait_all needs FINISHED even for nonzero exits.
+                    j.returncode = returncode
                     j.state = STATE_FINISHED
             self.p_list = still_running
 
@@ -409,6 +412,7 @@ class Job(object):
         self.state = STATE_WAITING
         self.script_name = script_name
         self.nproc = nproc
+        self.returncode = None
         self.expects_out = []
         self.copy_environ = copy_environ
     # __init__()
