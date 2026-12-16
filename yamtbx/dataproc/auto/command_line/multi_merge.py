@@ -39,6 +39,7 @@ import traceback
 import numpy
 import pickle 
 import itertools
+import shlex
 
 master_params_str = """
 lstin = None
@@ -252,7 +253,7 @@ batch {
 }
 """
 
-def merge_datasets(params, workdir, xds_files, cells, space_group):
+def merge_datasets(params, workdir, xds_files, cells, space_group, defer_mtz=False):
     if not os.path.exists(workdir): os.makedirs(workdir)
     out = open(os.path.join(workdir, "merge.log"), "w")
 
@@ -270,7 +271,7 @@ def merge_datasets(params, workdir, xds_files, cells, space_group):
                                                    out=out, nproc=params.nproc,
                                                    batch_params=params.batch)
 
-        unused_files, reasons = cycles.run_cycles(xds_files)
+        unused_files, reasons = cycles.run_cycles(xds_files, defer_mtz=defer_mtz)
         used_files = set(xds_files).difference(set(unused_files))
 
         print(file=out)
@@ -308,7 +309,7 @@ def merge_datasets(params, workdir, xds_files, cells, space_group):
             xscale_lp = os.path.join(wd, "XSCALE.LP")
             table = xscalelp.read_stats_table(xscale_lp)
             num_files = len(xscalelp.get_read_data(xscale_lp))
-            xtriage_logfile = os.path.join(wd, "ccp4", "logfile.log")
+            xtriage_logfile = None if defer_mtz else os.path.join(wd, "ccp4", "logfile.log")
             aniso =  xds_aniso_analysis.parse_logfile(os.path.join(wd, "aniso.log"))
             cellinfo = cycles.cell_info_at_cycles[i]
             ret.append([i, wd, num_files, 
@@ -414,7 +415,63 @@ def merge_datasets(params, workdir, xds_files, cells, space_group):
         return []
 # merge_datasets()
 
-def run(params):
+def _convert_cluster(params, workdir, space_group):
+    ref_mtz = params.reference.data if params.reference.copy_test_flag else None
+    with open(os.path.join(workdir, "merge.log"), "a") as log:
+        multi_merging.xscale.XscaleCycles.convert_mtz(workdir, space_group, ref_mtz, log)
+
+
+def _convert_batch_cluster():
+    # Reuse the exact group and flag source passed to this cluster's XSCALE job.
+    with open("args.pkl", "rb") as f:
+        params, workdir, _, _, space_group = pickle.load(f)
+    _convert_cluster(params, workdir, space_group)
+
+
+def _final_mtz(params, clusters, space_group, batchjobs):
+    """Use the same cluster slots as the merge. Never run XSCALE again."""
+    parallel = "merging" in params.batch.par_run
+    jobs = []
+    for wd, results in clusters:
+        if not results:
+            continue
+        if not parallel:
+            _convert_cluster(params, wd, space_group)
+            continue
+        job = batchjob.Job(wd, "convert_mtz.sh", nproc=params.batch.nproc_each)
+        job.write_script(
+            'cd %s || exit 1\n'
+            '%s -c "from yamtbx.dataproc.auto.command_line.multi_merge import '
+            '_convert_batch_cluster; _convert_batch_cluster()" || exit $?\n'
+            % (shlex.quote(os.path.abspath(wd)), shlex.quote(sys.executable)))
+        batchjobs.submit(job)
+        jobs.append(job)
+    if jobs:
+        batchjobs.wait_all(jobs)
+
+    written = 0
+    for wd, results in clusters:
+        for _, run, _, stats in results:
+            ccp4 = os.path.join(run, "ccp4")
+            mtz = os.path.join(ccp4, "xscale.mtz")
+            if os.path.isfile(mtz) and os.path.getsize(mtz):
+                written += 1
+            else:
+                print("WARNING: xds2mtz failed in %s (missing or empty MTZ)" % run,
+                      file=sys.stderr)
+            log = os.path.join(ccp4, "logfile.log")
+            stats["xtriage_log"] = xtriage.XtriageLogfile(log if os.path.isfile(log) else None)
+        if parallel and results:
+            # Keep this stage's newly generated worker results consistent with its report.
+            with open(os.path.join(wd, "result.pkl"), "wb") as f:
+                pickle.dump(results, f, -1)
+    if not written:
+        raise RuntimeError("No non-empty MTZ generated in %s" % params.workdir)
+    if any(getattr(job, "returncode", None) not in (None, 0) for job in jobs):
+        raise RuntimeError("Final MTZ worker failed in %s" % params.workdir)
+
+
+def run(params, defer_mtz=False):
     if os.path.isdir(params.workdir) and os.listdir(params.workdir):
         print("Directory already exists and not empty:", params.workdir)
         return
@@ -732,6 +789,26 @@ def run(params):
         ofs_summary.flush()
     # write_ofs_summary()
 
+    # During a search the selector needs the XSCALE summary immediately.
+    # The Wilson B column is populated from xtriage only on the selected stage.
+    pending = []
+    summary_start = ofs_summary.tell()
+
+    def record(workdir, xds_files, LCV, aLCV, clh, results, report=True, summary=True):
+        if not report:
+            pending.append((workdir, xds_files, LCV, aLCV, clh, results))
+        if not results:
+            if summary:
+                ofs_summary.write("#%s failed\n" % os.path.relpath(workdir, params.workdir))
+            return
+        for cycle, wd, num_files, stats in results:
+            lcv, alcv = stats.get("lcv", LCV), stats.get("alcv", aLCV)
+            if summary:
+                write_ofs_summary(workdir, cycle, clh, lcv, alcv, xds_files, num_files, stats)
+        if report:
+            try: html_report.add_merge_result(workdir, clh, lcv, alcv, xds_files, results[-1][2], results[-1][3])
+            except: print(traceback.format_exc(), file=out)
+
     if "merging" in params.batch.par_run:
         params.nproc = params.batch.nproc_each
         jobs = []
@@ -746,10 +823,10 @@ cd "%s" || exit 1
 import pickle; \
 from yamtbx.dataproc.auto.command_line.multi_merge import merge_datasets; \
 args = pickle.load(open("args.pkl", "rb")); \
-ret = merge_datasets(*args); \
+ret = merge_datasets(*args%s); \
 pickle.dump(ret, open("result.pkl","wb")); \
 '
-""" % (os.path.abspath(workdir), sys.executable))
+""" % (os.path.abspath(workdir), sys.executable, ", defer_mtz=True" if defer_mtz else ""))
             batchjobs.submit(job)
             jobs.append(job)
 
@@ -762,42 +839,39 @@ pickle.dump(ret, open("result.pkl","wb")); \
                 print(traceback.format_exc(), file=out)
                 results = []
 
-            if len(results) == 0:
-                ofs_summary.write("#%s failed\n" % os.path.relpath(workdir, params.workdir))
-
-            lcv, alcv = float("nan"), float("nan")
-            for cycle, wd, num_files, stats in results:
-                lcv, alcv = stats.get("lcv", LCV), stats.get("alcv", aLCV)
-                write_ofs_summary(workdir, cycle, clh, lcv, alcv, xds_files, num_files, stats)
-
-            # Last lcv & alcv
-            try: html_report.add_merge_result(workdir, clh, lcv, alcv, xds_files, results[-1][2], results[-1][3])
-            except: print(traceback.format_exc(), file=out)
+            record(workdir, xds_files, LCV, aLCV, clh, results, report=not defer_mtz)
     else:
         for workdir, xds_files, LCV, aLCV, clh in data_for_merge:
             print("Merging %s..." % os.path.relpath(workdir, params.workdir), file=out)
             out.flush()
-            results = merge_datasets(params, workdir, xds_files, cells, space_group)
-            
-            if len(results) == 0:
-                ofs_summary.write("#%s failed\n" % os.path.relpath(workdir, params.workdir))
+            results = merge_datasets(params, workdir, xds_files, cells, space_group,
+                                     defer_mtz=defer_mtz)
+            record(workdir, xds_files, LCV, aLCV, clh, results, report=not defer_mtz)
 
-            for cycle, wd, num_files, stats in results:
-                lcv, alcv = stats.get("lcv", LCV), stats.get("alcv", aLCV)
-                write_ofs_summary(workdir, cycle, clh, lcv, alcv, xds_files, num_files, stats)
+    ofs_summary.flush()
 
-            try: html_report.add_merge_result(workdir, clh, lcv, alcv, xds_files, results[-1][2], results[-1][3])
-            except: print(traceback.format_exc(), file=out)
+    def finish(final):
+        try:
+            if final:
+                _final_mtz(params, [(row[0], row[-1]) for row in pending], space_group, batchjobs)
+                # Refresh only this new stage's summary after xtriage.
+                ofs_summary.seek(summary_start)
+                ofs_summary.truncate()
+            for row in pending:
+                record(*row, summary=final)
+        finally:
+            ofs_summary.close()
+        try: html_report.write_html()
+        except: print(traceback.format_exc(), file=out)
 
-    try: html_report.write_html()
-    except: print(traceback.format_exc(), file=out)
+        print("firefox %s" % os.path.join(html_report.root, "report.html"))
 
-    print("firefox %s" % os.path.join(html_report.root, "report.html"))
+        out.write("\nNormal exit at %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        out.write("Total wall-clock time: %.2f sec.\n" % (time.time()-time_started))
 
-    out.write("\nNormal exit at %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
-    out.write("Total wall-clock time: %.2f sec.\n" % (time.time()-time_started))
-
-    return
+    if defer_mtz:
+        return finish
+    finish(False)
 # run()
 
 def run_from_args(argv):

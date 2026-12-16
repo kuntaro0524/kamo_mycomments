@@ -78,6 +78,9 @@ filtering {
 }
 
 rescut {
+ final_mtz_only = false
+  .type = bool
+  .help = "Generate xscale.mtz for every cluster and run of the final stage only."
  auto = true
   .type = bool
  n_bins = 9
@@ -410,10 +413,29 @@ def auto_merge(workdir, topdirs, cell_method, ref_array, ref_sym, merge_params, 
 
     # Start merging
     merge_params.lstin = lstname
+    _merge_stages(workdir, merge_params, rescut_params, log_out)
+
+
+def _merge_stages(workdir, merge_params, rescut_params, log_out):
+    # A repeated cutoff makes the *current* stage final, even on the first pass.
+    # Keep its finalizer until the cutoff decision, without running XSCALE twice.
+    deferred = getattr(rescut_params, "final_mtz_only", False)
+    if deferred and merge_params.program != "xscale":
+        raise ValueError("rescut.final_mtz_only requires merge.program=xscale")
+
+    def start_stage():
+        if not deferred:
+            multi_merge.run(merge_params)
+            return None
+        finish = multi_merge.run(merge_params, defer_mtz=True)
+        if finish is None:
+            raise RuntimeError("No merge stage to finalize in %s" % merge_params.workdir)
+        return finish
+
     merge_params.d_min = merge_params.d_min_start
 
     merge_params.workdir = os.path.join(workdir, "%s_%.2fA"%(merge_params.clustering, merge_params.d_min))
-    multi_merge.run(merge_params)
+    finish = start_stage()
 
     rescut_failed = False
     if rescut_params.auto:
@@ -425,13 +447,18 @@ def auto_merge(workdir, topdirs, cell_method, ref_array, ref_sym, merge_params, 
                 tmp = os.path.join(workdir, "%s_%.2fA"%(merge_params.clustering, rescut))
                 if os.path.exists(tmp): break
 
+                if deferred:
+                    finish(False)
                 merge_params.workdir = tmp
                 merge_params.d_min = rescut
-                multi_merge.run(merge_params)
+                finish = start_stage()
                 choose_best_result(os.path.join(merge_params.workdir, "cluster_summary.dat"), log_out)
             else:
                 rescut_failed = True
                 break
+
+    if deferred:
+        finish(not rescut_failed)
 
     if rescut_failed:
         # Do not present a result without a decided resolution as the final one.
@@ -596,6 +623,8 @@ auto_merge(**kwargs); \
                            log_out_all=log_out)
             except:
                 log_out.write("Error occurred in %s\n%s\n"%(workdir, traceback.format_exc()))
+                if getattr(params2.rescut, "final_mtz_only", False):
+                    raise
 
         log_out.flush()
 

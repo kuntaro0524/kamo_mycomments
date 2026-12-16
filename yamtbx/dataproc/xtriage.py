@@ -9,7 +9,8 @@ class XtriageLogfile(object):
         self.wilson_b = float("nan")
         self.anisotropy = float("nan")
 
-        self.read_logfile()
+        if logfile is not None:  # no xtriage yet during a resolution search
+            self.read_logfile()
     # __init__()
 
     def read_logfile(self):
