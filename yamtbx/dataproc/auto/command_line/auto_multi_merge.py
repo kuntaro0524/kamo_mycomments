@@ -383,6 +383,12 @@ def auto_merge(workdir, topdirs, cell_method, ref_array, ref_sym, merge_params, 
                 ofs.write(xas+"\n")
 
 
+    # Filtering may leave a single input even when multiple operators exist.
+    if len(cell_and_files) < 2:
+        log_out.write("Too few datasets. giveup.\n")
+        log_out.flush()
+        return
+
     if len(reidx_ops) > 1:
         if ref_array and ref_array.size() > 0:
             rb = resolve_reindex.ReferenceBased([x[1] for x in list(cell_and_files.values())],
@@ -390,7 +396,7 @@ def auto_merge(workdir, topdirs, cell_method, ref_array, ref_sym, merge_params, 
                                                 d_min=3, min_ios=None,
                                                 nproc=1, log_out=log_out)
             rb.assign_operators()
-        elif len(cell_and_files) > 1: # no need if only 1 data
+        else:
             rb = resolve_reindex.KabschSelectiveBreeding([x[1] for x in list(cell_and_files.values())], max_delta=5,
                                                          d_min=3, min_ios=None,
                                                          nproc=1, log_out=log_out)
@@ -401,10 +407,6 @@ def auto_merge(workdir, topdirs, cell_method, ref_array, ref_sym, merge_params, 
         open(lstname, "w").write("\n".join(new_files)+"\n")
 
         # TODO Put citation!!
-
-    if len(cell_and_files) < 2:
-        log_out.write("Too few datasets. giveup.\n")
-        return
 
     # Start merging
     merge_params.lstin = lstname
@@ -582,7 +584,7 @@ import pickle; \
 from yamtbx.dataproc.auto.command_line.auto_multi_merge import auto_merge; \
 kwargs = pickle.load(open("kwargs.pkl", "rb")); \
 auto_merge(**kwargs); \
-'
+' || exit $?
 """ % (os.path.abspath(workdir), sys.executable))
             batchjobs.submit(job)
             jobs.append(job)
@@ -599,6 +601,11 @@ auto_merge(**kwargs); \
 
     if batchjobs:
         batchjobs.wait_all(jobs)
+        if params.batch.engine == "sh":
+            failed = ["%s (exit %s)" % (job.wdir, job.returncode)
+                      for job in jobs if job.returncode != 0]
+            if failed:
+                raise RuntimeError("multimerge.sh failed: " + ", ".join(failed))
 
 # run()
 def run_from_args(argv):

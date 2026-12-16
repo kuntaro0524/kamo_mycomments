@@ -10,6 +10,7 @@ from __future__ import unicode_literals
 import re
 import os
 import collections
+import warnings
 from yamtbx.dataproc.xds import correctlp
 from yamtbx.dataproc import xds
 from yamtbx.dataproc import cbf
@@ -200,7 +201,13 @@ def read_stats_table(lpin):
         table.setdefault("cmpl", []).append(float(sp[4]))
         table.setdefault("r_merge", []).append(float(sp[5]))
         table.setdefault("i_over_sigma", []).append(float(sp[8]))
-        table.setdefault("r_meas", []).append(float(sp[9]))
+        if sp[9] == "*********":
+            warnings.warn("XSCALE R-meas overflow in %s (resolution %s), using NaN"
+                          % (lpin, sp[0]), RuntimeWarning)
+            r_meas = float("nan")
+        else:
+            r_meas = float(sp[9])
+        table.setdefault("r_meas", []).append(r_meas)
         table.setdefault("cc_half", []).append(float(sp[10].replace("*","")))
         table.setdefault("cc_ano", []).append(float(sp[11].replace("*","")))
         table.setdefault("sig_ano", []).append(float(sp[12]))
