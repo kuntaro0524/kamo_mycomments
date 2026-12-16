@@ -35,7 +35,7 @@ def call(cmd, arg="",
     #
 
     def check_exist(files):
-        is_exist = [os.path.isfile(f) for f in files]
+        is_exist = [os.path.isfile(os.path.join(wdir, f)) for f in files]
 
         if sum(is_exist) != len(is_exist):
             not_founds = [ f for f, e in zip(files, is_exist) if not e ]
@@ -46,16 +46,15 @@ def call(cmd, arg="",
     if wdir is None:
         wdir = os.getcwd()
 
-    # Go to working directory
-    cwd = os.getcwd()
-    os.chdir(wdir)
-
+    # Only the child should change directory. A caught failure must not
+    # redirect subsequent relative writes (e.g. a cluster's result.pkl).
     # check before run
     check_exist(expects_in)
 
     # call the program
     p = subprocess.Popen("%s %s" % (cmd, arg),
                          shell=True,
+                         cwd=wdir,
                          stdin=subprocess.PIPE,
                          stdout=stdout,
                          stderr=stdout,
@@ -76,9 +75,6 @@ def call(cmd, arg="",
 
     # check after run
     check_exist(expects_out)
-
-    # go back to the previous working directory
-    os.chdir(cwd)
 
     return p.returncode, out, err
 # call()

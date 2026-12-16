@@ -20,6 +20,7 @@ from yamtbx.util import batchjob
 
 import collections
 import shutil
+import sys
 import os
 import glob
 import traceback
@@ -276,8 +277,9 @@ class XscaleCycles(object):
                                 with_multiplicity=True,
                                 space_group=sg,
                                 flag_source=self.ref_mtz)
-            except:
-                # Don't want to stop the program.
+            except Exception:
+                # Preserve usable cycles and expose this failure to the parent.
+                print("WARNING: xds2mtz failed in %s (see merge.log)" % wd, file=sys.stderr)
                 print(traceback.format_exc(), file=self.out)
 
         return self.removed_files, self.removed_reason

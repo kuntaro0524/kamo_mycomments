@@ -1,6 +1,7 @@
 """Small fixtures for KAMO-011 and failures observed in NIKUDANGO-024."""
 import io
 import math
+from pathlib import Path
 import subprocess
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -10,6 +11,55 @@ import pytest
 pytest.importorskip("libtbx")
 from yamtbx.dataproc.auto.command_line import auto_multi_merge as auto
 from yamtbx.dataproc.xds import xscalelp
+from yamtbx import util
+from yamtbx.dataproc.auto.multi_merging import xscale as cycles
+
+
+@pytest.mark.parametrize("failure", ["input", "output", "launch", "ok"])
+def test_cluster_result_stays_in_cluster(tmp_path, monkeypatch, failure):
+    # A caught conversion error must not redirect the next relative write.
+    cluster = tmp_path / "cluster_0001"
+    conversion = cluster / "run_03" / "ccp4"
+    conversion.mkdir(parents=True)
+    monkeypatch.chdir(cluster)
+    (conversion / "data").write_text("example")
+    if failure == "launch":
+        monkeypatch.setattr(util.subprocess, "Popen", Mock(side_effect=OSError("launch failed")))
+    kwargs = dict(cmd="cat data > copied", wdir="run_03/ccp4",
+                  expects_in=["missing" if failure == "input" else "data"],
+                  expects_out=["CCP4_FI.mtz" if failure == "output" else "copied"])
+    if failure == "ok":
+        assert util.call(**kwargs)[0] == 0
+        assert (conversion / "copied").read_text() == "example"
+    else:
+        expected = "launch failed" if failure == "launch" else "Expected file"
+        with pytest.raises(Exception, match=expected):
+            util.call(**kwargs)
+    Path("result.pkl").write_bytes(b"placeholder")
+    assert (cluster / "result.pkl").is_file() and not (conversion / "result.pkl").exists()
+    assert Path.cwd() == cluster
+
+
+def test_missing_conversion_output_is_visible(tmp_path, monkeypatch, capsys):
+    run = tmp_path / "run_01"
+    run.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cycles, "XDS_ASCII", Mock())
+    worker = Mock()
+    worker.run_for_symm.return_value = {}
+    monkeypatch.setattr(cycles, "Pointless", lambda: worker)
+
+    def no_output(dir_name, **kwargs):
+        Path(dir_name).mkdir()
+        util.call("true", wdir=dir_name, expects_out=["CCP4_FI.mtz"])
+
+    monkeypatch.setattr(cycles.xds2mtz, "xds2mtz", no_output)
+    state = NS(out=io.StringIO(), workdir_org=str(tmp_path), reference_file=None,
+               run_cycle=Mock(), res_params=NS(estimate=False), space_group=None, ref_mtz=None)
+    assert cycles.XscaleCycles.run_cycles(state, ["sample/data"]) == ([], {})
+    assert "Expected file(s) not found: CCP4_FI.mtz" in state.out.getvalue()
+    assert "xds2mtz failed in" in capsys.readouterr().err
+    assert Path.cwd() == tmp_path
 
 
 @pytest.mark.parametrize("remaining", [0, 1, 2])
