@@ -26,6 +26,14 @@ git@github.com:kuntaro0524/zoo-hub.git
 統合前後の commit は Git merge の両親としても保持されている。
 将来この表を更新しても、その時点の値は Git 履歴に残る。
 
+## 2026-12-16 09:25 JST KURI04でMTZ変換例外後の保存先を修正
+
+[NIKUDANGO-024](https://github.com/kuntaro0524/zoo-hub/blob/main/docs/work-items/NIKUDANGO-024.md) の追加調査。前項と同じ上流版、DIALS 3.23.0、Python 3.11.11、`fix/KAMO-011-merge-errors`。開始時は [PR #6](https://github.com/kuntaro0524/kamo_mycomments/pull/6) の `46f4145` で作業ツリーに変更なし。修正後のコード `58caa037415bda3ddbc57e30172ba6c957c945aa` はローカルで確認、コミット直後に変更なし。本記録作成時は追加分の公開・マージ前。
+
+- 42クラスターで `result.pkl` が `run_*/ccp4/` に残った。`yamtbx.util.call` は例外時に作業場所が戻らない。外部コマンドの実行場所は `Popen(cwd=...)` で指定し、入出力の確認も同じ場所で行う。MTZ変換で例外が起きたら従来の `merge.log` に加えて標準エラーにも警告を残す。
+- 下記コマンドの末尾を `tests/test_auto_multi_merge_failures.py -k cluster_result --show-capture=no` にして修正前に実行。入力欠落・出力欠落・起動失敗の3件で保存先がずれ、正常系1件は通過（終了値1）。修正後は変換失敗の模擬試験も追加し、下記の全件実行で `46 passed, 67 warnings in 6.12s`（終了値0）。先の41件で確認した警告は既存コードの非推奨APIと文字列のエスケープ。
+- CADの `Datum less than VRSET_MAGIC` は別の課題。数値の変更や除外は行っていない。変換そのものの復旧は未確認。次は共通関数を使う他の処理への影響と、実データでの出力・欠測の扱いを確認する。稼働版・共有環境・保存済み出力は変更なし。
+
 ## 2026-12-16 09:06 JST KURI04での大規模試験に伴う回帰試験
 
 - [KAMO-011](https://github.com/kuntaro0524/zoo-hub/blob/main/docs/work-items/KAMO-011.md) の入力不足と [NIKUDANGO-024](https://github.com/kuntaro0524/zoo-hub/blob/main/docs/work-items/NIKUDANGO-024.md) の異常終了を再現。初期状態は `main` の `90727ea24b7280754c2d53e1340acc0024f23f4f` で変更なし。`fix/KAMO-011-merge-errors` のコードは `b081ddb1f41bf2cf49bf201d805f2225ae59497e`。コードのコミット直後は変更なし。本記録作成時点ではローカルで検証済み、公開・マージは未確認。
