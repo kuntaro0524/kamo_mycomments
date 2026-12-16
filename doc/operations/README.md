@@ -26,6 +26,16 @@ git@github.com:kuntaro0524/zoo-hub.git
 統合前後の commit は Git merge の両親としても保持されている。
 将来この表を更新しても、その時点の値は Git 履歴に残る。
 
+## 2026-12-16 12:00 JST KURI04で既定の自動分解能探索をMTZ生成から分離
+
+[NIKUDANGO-024](https://github.com/kuntaro0524/zoo-hub/pull/13) の方針更新。[PR #7](https://github.com/kuntaro0524/kamo_mycomments/pull/7) の `feature/NIKUDANGO-024-final-mtz` で `893c0aa5bc59f58adb7827071c73bde2e509575f` からコード `f6054a64917055dc4cd1a178d1877fe69bfd81da` へ更新。開始時とコードのコミット直後は未コミット変更なし。GitHubでコードの反映を確認し、記録時点では未マージ。取り込み済み本家は `b4b12bd979886e50a537e28ab78ad13050776205` のまま。
+
+- `kamo.auto_multi_merge` のXSCALE自動分解能探索では常に各段階の統計と `xscale.hkl` で候補を選び、分解能が確定した段階の全クラスター・全runからMTZ変換する。既定ではその後に途中のMTZも生成する。`rescut.final_mtz_only=true` は途中の変換を省く。`kamo.multi_merge` 単独、AIMLESS、分解能固定での既定の変換順は維持する。
+- 中間段階のCAD失敗は警告し、最終結果を保持する。分解能を決められなければ `_failed` とし、既定では診断用に変換する。最終MTZがすべて空または欠落なら `_final` を作らず、直接実行では残りの試料を処理してから失敗を返す。読み取れないxtriageログは警告し、そのrunのWilson Bを未算出にする。
+- DIALS 3.23.0 / Python 3.11.11。ホスト固有のパスは09:06の項、実行は11:39のコマンド。コード変更前に末尾を `tests/test_auto_multi_merge_failures.py -k 'conversion_after_search and default' --show-capture=no --maxfail=1` とすると、最初の既定設定で `defer_mtz=False` のため1件失敗（終了値1）。変更後に `tests --show-capture=no --maxfail=2` で、以前の入力不足テストの模擬パラメータに `program` がなく2件失敗（終了値1）。実際のPHILに合わせて処理方式と自動分解能設定を補った。
+- 最終結果は `114 passed, 67 warnings in 7.80s`（終了値0）。BLEND・CCの直列・並列経路で候補選択、分解能決定、集計と変換順を検査。クラスタリング、反射データ、数値推定、XSCALE、CAD、ジョブは模擬した。kunpyの `check_kamo_env` は作業版で両設定を受理し、稼働版 `cfef2bf` では既定を受理、新設定を拒否した。
+- 共通環境と実験データの変更、Slurm投入はなし。次は合意した小規模な実データで旧版、修正版の既定、最終段階のみを比較する。採用反射、MTZの内容、処理時間、複数段階の集計を保持する間のピークメモリは未確認。CAD失敗そのものの原因は引き続き調査する。
+
 ## 2026-12-16 11:39 JST KURI04で最終段階だけのMTZ生成を模擬検証
 
 [NIKUDANGO-024](https://github.com/kuntaro0524/zoo-hub/blob/main/docs/work-items/NIKUDANGO-024.md) で、分解能を探す途中のMTZ変換失敗による候補の脱落を防ぐ。`main` の `8bf189db915e456de941db23502a1475650219e5` から `feature/NIKUDANGO-024-final-mtz` を作成。コード `b32c55ae3f7cb4f6b867c5ce1ef13f95b038369b` をコミットし、`git ls-remote` で同じ版を確認した。開始時とコードのコミット後は未コミット変更なし。本記録の作成時点で未マージ。取り込み済み本家は `b4b12bd979886e50a537e28ab78ad13050776205` のまま。
